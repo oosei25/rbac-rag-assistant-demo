@@ -401,6 +401,11 @@ thread-isolation failures, and the observed leakage rate. Authorized matrix
 cells and mixed-scope cases must return grounded evidence, so a broken retriever
 cannot pass by returning a generic denial for every request.
 
+GitHub Actions (`.github/workflows/ci.yml`) runs `make test` and
+`make security-report` on Python 3.11 and 3.12 for every pull request and push
+to `main`, uploads the security report as a build artifact, and builds both
+Docker images.
+
 The live model-dependent tier is isolated from the deterministic default. Start
 the full stack, then invoke it explicitly:
 
