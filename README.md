@@ -1,27 +1,34 @@
 # RBAC-RAG Assistant
 
+[![CI](https://github.com/oosei25/rbac-rag-assistant-demo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/oosei25/rbac-rag-assistant-demo/actions/workflows/ci.yml)
+
 RBAC-RAG Assistant is a local-first retrieval-augmented generation application for internal knowledge bases. It combines role-based access control, document retrieval, source citations, and local LLM inference to demonstrate how an organization can expose private documents through a controlled assistant experience.
 
 The stack uses Streamlit for the user interface, FastAPI for the backend API, Qdrant for vector search, sentence-transformers for local embeddings, LangGraph for the optional graph workflow, and Ollama for local chat completion.
 
+**Security evaluation:** 51 of 51 deterministic cases pass, with 0 unauthorized
+source or content leaks across all 30 role-and-department combinations
+([report](reports/security-evals/security-evaluation.md)).
+
 <p align="center">
-  <img src="docs/screenshot-home.png" alt="RBAC-RAG Assistant home screen" width="750">
+  <img src="docs/screenshot-security-lab.png" alt="Security Lab asking both roles 'What are the latest financial revenue results?': Marketing answers with the Q4 marketing report's $9.5 million campaign revenue, Finance with the company's Q4 2024 revenue of $2.6 billion, each citing only its own department's report" width="750">
+  <br>
+  <em>One question, two roles: each answer and its sources come only from documents that role may read.</em>
 </p>
 
 ## Highlights
 
-- Role-scoped document retrieval across Engineering, Finance, HR, Marketing, General, and executive access levels.
-- RAG and LangGraph execution modes with prompt-aligned structured citations.
-- Safe access-decision traces with role policy, department filters, authorized candidate counts, and decision reasons.
-- Structured source cards with expandable authorized excerpts instead of path-oriented citation displays.
-- C-level-gated Security Lab comparisons for evaluating one question under two demo roles.
-- Local LLM runtime through Ollama, with no hosted LLM required by default.
-- Qdrant-backed semantic search with optional Chroma support.
-- Live PDF and Markdown upload with SQLite lifecycle metadata and immediate retrieval.
-- API-backed document explorer and upload management with server-side authorization.
-- Admin reindex action for Engineering and C-level users.
-- Session-local usage analytics for demo and evaluation workflows.
-- Deterministic correctness, authorization, adversarial, citation, and thread-isolation evaluations.
+- **Role-scoped retrieval.** The role's department filter runs inside the
+  vector query and is rechecked on every result, so out-of-scope text never
+  reaches the model.
+- **Explainable answers.** RAG and LangGraph modes return validated citations,
+  source cards with authorized excerpts, and an access-decision trace.
+- **Security Lab.** C-level users can run one question under two roles and
+  compare the answers side by side.
+- **Live uploads.** PDF and Markdown files are authorized, extracted, chunked,
+  and searchable as soon as the upload finishes.
+- **Runs entirely on your machine.** Ollama, Qdrant, and local embeddings; no
+  hosted model or API key is needed.
 
 ## Architecture
 
@@ -104,9 +111,13 @@ flowchart LR
 - Docker Desktop
 - [uv](https://docs.astral.sh/uv/) for local development. It installs Python 3.11
   (pinned in `.python-version`) automatically if needed.
-- At least several GB of free disk space for model and embedding dependencies
+- About 9 GB of free disk space: roughly 7 GB of Docker images plus the
+  1.9 GB chat model
 
-### 1. Configure Environment
+### 1. Configure Environment (Optional)
+
+Docker Compose reads `.env` when it exists and otherwise uses built-in
+defaults, so this step is only needed to change a setting:
 
 ```bash
 cp .env.example .env
@@ -137,6 +148,10 @@ Open the application at:
 - Streamlit UI: <http://localhost:8501>
 - FastAPI backend: <http://localhost:8000>
 - API health check: <http://localhost:8000/healthz>
+
+Every published port binds to `127.0.0.1`, so the stack is reachable only from
+this machine, not from other devices on your network. See
+[Security Scope](#security-scope) for why.
 
 ### 4. Local Development Mode
 
@@ -185,6 +200,24 @@ The project ships with local demo users for role-based testing:
 
 These credentials are for local demonstration only. Replace them with `BASIC_USERS_JSON` or a production identity provider before using this pattern beyond a demo environment.
 
+## Two-Minute Tour
+
+With the stack running, open <http://localhost:8501> and pick each user from
+the sidebar's quick-pick list:
+
+1. **A refusal.** Sign in as `Peter` (Engineering) and ask
+   *"Summarize the latest marketing report and cite sources."* He is told he
+   lacks access, and the trace shows a request for Marketing from a role that
+   may search only Engineering and General.
+2. **Same question, different answers.** Sign in as `Mariam` (Marketing) and
+   ask *"What are the latest financial revenue results?"* She gets only the
+   campaign revenue in the Marketing report, measured in millions. Ask again as
+   `Sam` (Finance) to get the company's Q4 2024 revenue of $2.6 billion, cited
+   from Finance documents.
+3. **Side by side.** Sign in as `Cathy` (C-level), open **Security Lab**, and
+   run the *Marketing vs Finance — financial results* preset to see both
+   answers and their access traces next to each other.
+
 ## Application Views
 
 ### Chat
@@ -195,19 +228,19 @@ citation number, title, department, section, relevance score, and expandable
 authorized excerpt. Rejected document metadata is never included in the trace.
 
 <p align="center">
-  <img src="docs/screenshot-answer.png" alt="RAG answer with citations" width="750">
+  <img src="docs/screenshot-access-trace.png" alt="Access decision trace for the HR role: allowed departments general and hr, 25 chunks after the policy filter, 11 after relevance, 4 selected, followed by the authorized source cards" width="750">
 </p>
 
 ### Document Explorer
 
 The document explorer calls authenticated FastAPI endpoints. It shows bundled
 and live documents with their type, sensitivity, uploader, date, lifecycle
-status, and verified chunk count. The API filters documents by role before
-reading or returning content; the Streamlit container does not contain the
-knowledge-base files.
+status, and the number of chunks indexed in the vector store. The API filters
+documents by role before reading or returning content; the Streamlit container
+does not contain the knowledge-base files.
 
 <p align="center">
-  <img src="docs/screenshot-docs.png" alt="Document explorer" width="750">
+  <img src="docs/screenshot-document-explorer.png" alt="Document Explorer signed in as HR, listing only the General and HR documents" width="750">
 </p>
 
 ### Upload Document
@@ -225,6 +258,10 @@ department and sensitivity return HTTP 409. Replacement/version relationships
 are deliberately deferred: uploads never silently overwrite another document,
 and each accepted record remains version 1.
 
+<p align="center">
+  <img src="docs/screenshot-upload.png" alt="Upload Document page with the allowed departments, 10 MB size limit, and department and sensitivity selectors" width="750">
+</p>
+
 ### Admin Tools
 
 Engineering and C-level users can trigger reindexing from the UI. The page also shows API health and runtime model/vector-store settings.
@@ -239,11 +276,14 @@ The Security Lab evaluates the same question under two selected demo roles and
 renders their answers, traces, and source cards side-by-side. Presets demonstrate
 Marketing versus HR on payroll, Employee versus HR on compensation, Marketing
 versus Finance on financial results, and Engineering versus C-level on a mixed
-department request.
+department request. With the default 3B model, a role that can answer only part
+of a mixed question usually declines it entirely rather than answering the part
+it is allowed to see.
 
 Because one side can contain information unavailable to the signed-in role, the
 comparison API and page require the C-level demo account. This keeps the
-explainability feature from becoming a cross-role data-access bypass.
+explainability feature from becoming a cross-role data-access bypass. The
+image at the top of this page shows the *Marketing vs Finance* preset.
 
 ## API Endpoints
 
@@ -319,6 +359,56 @@ query -> embedding -> RBAC-filtered vector search -> vector threshold
 
 Diversification permits up to three relevant chunks from one document so a multi-section answer does not lose necessary context.
 
+## Security Scope
+
+This is a local demonstration of access-controlled retrieval, not a deployable
+service. The FastAPI layer is the only enforcement point, so the scope below
+separates what the demo enforces from what it deliberately leaves out.
+
+**Enforced and tested:**
+
+- Retrieval filters by the role's departments and sensitivities inside the
+  vector query, then rechecks the returned metadata. Unknown roles get no
+  access, and a filter with an empty constraint raises an error instead of
+  matching everything.
+- Document reads, reindexing, and deletion return the same `404` for
+  unauthorized and nonexistent IDs, so restricted documents cannot be
+  enumerated. Upload scopes are rechecked by the API, not just the form.
+- Graph-mode conversation threads are namespaced by the authenticated user.
+  The Security Lab's cross-role comparison is limited to the C-level account.
+- Retrieved text is delimited as untrusted data in prompts, and citations are
+  validated against the sources that were actually retrieved.
+- The deterministic evaluation suite measures unauthorized source and content
+  leaks across the full role-by-department matrix. CI reruns it on every push
+  and pull request and uploads the report as a build artifact; the
+  [committed report](reports/security-evals/security-evaluation.md) comes from
+  the last local `make security-report`.
+
+**Deliberately out of scope:**
+
+- **Authentication.** Demo passwords are published here and in the UI, so
+  anyone who can reach the UI can sign in as any role, including C-level.
+  `app/services/auth.py` also defines two test accounts (`Tony`, `Bruce`).
+  HTTP Basic auth runs over plain HTTP, with no sessions, lockout, or MFA.
+- **Backend services.** Qdrant and Ollama have no authentication; anyone who
+  can reach Qdrant directly bypasses RBAC. Docker Compose therefore binds
+  every published port to `127.0.0.1`, which keeps the whole stack reachable
+  only from the machine running it.
+- **Abuse limits.** There are no rate limits, upload quotas, or container
+  resource limits. Chat generation and PDF parsing are CPU-intensive.
+- **Upload trust.** Uploads are not scanned for malware or OCR'd. Any role can
+  upload to General, and General content is retrieved for every role, so an
+  uploaded document can carry prompt-injection text to other users; prompt
+  delimiting reduces but does not eliminate that risk.
+- **Consistency and state.** Upload records (SQLite) and vectors (Qdrant) are
+  not reconciled automatically; if vector data is lost, uploads stay `ready`
+  until reindexed. Graph-mode memory is held in-process and grows until the
+  API restarts.
+
+**Not intended for internet hosting.** Exposing it beyond localhost would need
+at least TLS, a real identity provider, network isolation for Qdrant and
+Ollama, rate limiting, and upload moderation.
+
 ## Configuration
 
 Most runtime behavior is controlled through `.env`.
@@ -339,7 +429,8 @@ Most runtime behavior is controlled through `.env`.
 | `LEXICAL_MIN` | Minimum query-token overlap after vector retrieval |
 | `MAX_CHUNKS_PER_DOCUMENT` | Diversification cap, constrained to `2`–`3` |
 | `RERANK_CE` | Enable optional cross-encoder reranking |
-| `PASSAGE_SELECTION` | Enable optional LLM passage selection |
+| `PASSAGE_SELECTION` | Enable optional LLM passage selection; defaults to `0` |
+| `USE_KEYWORD_FALLBACK` | Answer with extracted source sentences when the model declines; defaults to `0` |
 | `UPLOAD_DIR` | Server-only directory for uploaded source files |
 | `DOCUMENT_REGISTRY_PATH` | SQLite document registry path |
 | `MAX_UPLOAD_BYTES` | Maximum accepted upload size in bytes; defaults to 10 MiB |
@@ -413,6 +504,19 @@ the full stack, then invoke it explicitly:
 E2E_API_URL=http://localhost:8000 make test-e2e
 ```
 
+When explicitly selected, unavailable infrastructure is a failure rather than a
+skip. This keeps local or CI orchestration responsible for provisioning the
+model and vector services.
+
+## Operational Notes
+
+- The first local run may download the embedding model from Hugging Face and the chat model from Ollama.
+- Docker Compose persists Qdrant, Ollama, uploads, and Hugging Face cache data in named volumes.
+- The checked-in documents are synthetic sample data for demonstration and evaluation.
+- Credentials are compared in constant time, and an invalid `BASIC_USERS_JSON` fails closed rather than falling back to the demo users. See [Security Scope](#security-scope) before using this pattern beyond a local demo.
+
+### Resetting Demo Data
+
 To reset one upload, use its authenticated `DELETE /documents/{document_id}`
 endpoint. To erase every Docker-persisted upload and vector/model state for a
 fully clean demo, run `docker compose down -v` and then start the stack again.
@@ -434,22 +538,14 @@ docker compose up -d
 keep their files and registry entries; restore their vectors with
 `POST /documents/{document_id}/reindex`.
 
-When explicitly selected, unavailable infrastructure is a failure rather than a
-skip. This keeps local or CI orchestration responsible for provisioning the
-model and vector services.
-
-## Operational Notes
-
-- The first local run may download the embedding model from Hugging Face and the chat model from Ollama.
-- Docker Compose persists Qdrant, Ollama, and Hugging Face cache data in named volumes.
-- The checked-in documents are synthetic sample data for demonstration and evaluation.
-- Demo authentication uses plaintext configured credentials with constant-time comparisons. It should still be replaced by a production identity provider outside a local demo.
-- For production use, add durable auth, encrypted secrets management, persistent analytics, monitoring, and document-level ACLs.
-
 ## Roadmap
 
 - Document-level access control.
+- Reconcile upload records with Qdrant automatically, and remove stale vectors
+  when bundled documents change.
+- Restrict or review uploads to General, which every role retrieves.
+- Bounded, persistent Graph-mode conversation memory.
 - Durable analytics and audit logging.
-- CI workflow for tests and linting.
+- Linting and type checking in CI.
 - Optional hosted LLM and embedding providers.
 - Additional evaluation coverage for retrieval quality and access-boundary behavior.
