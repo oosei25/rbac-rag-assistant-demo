@@ -11,6 +11,8 @@ dependencies = [
     "ollama",
     "openai",
     "pandas",
+    "pymupdf",
+    "python-multipart",
     "pyyaml",
     "qdrant-client",
     "sentence-transformers",
