@@ -37,16 +37,14 @@ def chroma_search(vec, k: int, where: Optional[dict]):
         "n_results": k,
         "include": ["metadatas", "distances"],
     }
-    if where:
+    if where is not None:
         conditions = [
-            {field: {"$in": values.get("$in", [])}}
-            for field, values in where.items()
-            if values.get("$in")
+            {field: {"$in": values}}
+            for field, values in _validated_access_filter(where).items()
         ]
-        if conditions:
-            query_kwargs["where"] = (
-                conditions[0] if len(conditions) == 1 else {"$and": conditions}
-            )
+        query_kwargs["where"] = (
+            conditions[0] if len(conditions) == 1 else {"$and": conditions}
+        )
     res = COL.query(**query_kwargs)
     metas = (res.get("metadatas", [[]]) or [[]])[0]
     dists = (res.get("distances", [[]]) or [[]])[0]
@@ -59,19 +57,34 @@ def chroma_search(vec, k: int, where: Optional[dict]):
         if distance is not None and float(distance) <= max_distance
     ]
 
+def _validated_access_filter(d: dict) -> dict[str, list]:
+    """Return ``{field: values}`` for a backend-neutral ``$in`` access filter.
+
+    Fails closed: an empty value list would otherwise be dropped by the
+    backend adapters, silently turning "match nothing" into "no restriction"
+    for that field (e.g. a role with no allowed sensitivities).
+    """
+    if "department" not in d:
+        raise ValueError("Access filters must restrict department")
+    validated: dict[str, list] = {}
+    for field, expression in d.items():
+        values = list((expression or {}).get("$in") or [])
+        if not values:
+            raise ValueError(
+                f"Access filter field {field!r} must contain at least one value"
+            )
+        validated[field] = values
+    return validated
+
+
 def _qdrant_filter_from_dict(d: Optional[dict]):
     """Convert backend-neutral equality lists into a Qdrant Filter."""
-    if not d:
+    if d is None:
         return None
     from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 
-    if not d.get("department", {}).get("$in", []):
-        raise ValueError("A department filter must contain at least one value")
     conditions = []
-    for field, expression in d.items():
-        values = expression.get("$in", [])
-        if not values:
-            continue
+    for field, values in _validated_access_filter(d).items():
         match = (
             MatchValue(value=values[0])
             if len(values) == 1
