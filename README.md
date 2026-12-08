@@ -92,8 +92,9 @@ flowchart LR
 |-- scripts/                # CLI utilities
 |-- tests/                  # Unit, integration, security, and explicit E2E tiers
 |-- Home.py                 # Streamlit entrypoint
-|-- docker-compose.yml      # Qdrant, Ollama, API, and web services
-`-- requirements*.txt       # Runtime and development dependencies
+|-- docker-compose.yml      # Qdrant, Ollama, API, and web services (pinned image versions)
+|-- pyproject.toml          # Dependency source of truth: `api` / `web` extras, `dev` group
+`-- uv.lock                 # Fully pinned, cross-platform lockfile used locally, in CI, and in Docker
 ```
 
 ## Quick Start
@@ -101,7 +102,8 @@ flowchart LR
 ### Prerequisites
 
 - Docker Desktop
-- Python 3.10 or newer for local development
+- [uv](https://docs.astral.sh/uv/) for local development. It installs Python 3.11
+  (pinned in `.python-version`) automatically if needed.
 - At least several GB of free disk space for model and embedding dependencies
 
 ### 1. Configure Environment
@@ -141,9 +143,8 @@ Open the application at:
 For faster iteration, run Qdrant and Ollama in Docker and run the API/UI from the local virtual environment:
 
 ```bash
-python -m venv .venv
+make install          # uv sync --locked --all-extras -> .venv
 source .venv/bin/activate
-pip install -r requirements.dev.txt
 
 docker compose up -d qdrant ollama
 docker compose exec ollama ollama pull qwen2.5:3b-instruct
@@ -347,13 +348,28 @@ Most runtime behavior is controlled through `.env`.
 
 See `.env.example` for the full set of supported settings.
 
-## Testing
+## Dependencies
 
-Install development dependencies:
+`pyproject.toml` is the single source of truth and `uv.lock` pins every
+package, so local development, CI, and both Docker images install identical
+versions. Each image installs only its own extra (`api` or `web`). On Linux,
+`torch` resolves to the CPU-only wheel from the PyTorch index, so the API image
+does not download CUDA libraries.
 
 ```bash
-pip install -r requirements.dev.txt
+make install          # sync .venv exactly to uv.lock (all extras + dev tools)
+uv add --optional api <package>   # add a dependency and relock
+make lock             # re-resolve after editing pyproject.toml by hand
 ```
+
+Commit `uv.lock` together with any `pyproject.toml` change: CI and the Docker
+builds run with `--locked` and fail if the two disagree.
+
+## Testing
+
+`make` targets run through `uv run`, which syncs the locked environment first.
+To use an already-activated virtualenv instead, pass `RUN=` (for example,
+`make test RUN=`).
 
 Run every deterministic tier (no model, vector database, network, or indexed data required):
 
@@ -397,6 +413,21 @@ endpoint. To erase every Docker-persisted upload and vector/model state for a
 fully clean demo, run `docker compose down -v` and then start the stack again.
 The latter also removes downloaded Ollama models and the Hugging Face cache, so
 those assets will be downloaded again.
+
+Qdrant is pinned to v1.20.3, which cannot read volumes written by older Qdrant
+releases that used RocksDB storage. The container exits with
+`unknown variant rocks_db`. Vectors are derived data, so reset only that volume
+(find its name with `docker volume ls`) and restart:
+
+```bash
+docker compose down
+docker volume rm rbac-rag-assistant-demo_qdrant_storage
+docker compose up -d
+```
+
+`AUTO_INDEX=1` rebuilds the bundled documents on startup. Uploaded documents
+keep their files and registry entries; restore their vectors with
+`POST /documents/{document_id}/reindex`.
 
 When explicitly selected, unavailable infrastructure is a failure rather than a
 skip. This keeps local or CI orchestration responsible for provisioning the

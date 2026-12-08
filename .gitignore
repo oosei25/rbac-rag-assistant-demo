@@ -16,7 +16,6 @@ __pycache__/
 venv/
 env/
 ENV/
-.python-version
 
 # --- Local data / indexes / scratch ---
 .local_index/
