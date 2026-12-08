@@ -64,6 +64,13 @@ def can_upload_document(
     )
 
 
+def can_read_document(role: str, department: str, sensitivity: str) -> bool:
+    """Read access is the same department + sensitivity scope used for retrieval."""
+    return department in ROLE_TO_DEPTS.get(role, set()) and sensitivity in (
+        SENS_BY_ROLE.get(role, set())
+    )
+
+
 def can_manage_document(user: Mapping[str, str], uploaded_by: str) -> bool:
     """Upload owners manage their documents; C-level can manage every upload."""
     return user.get("role") == "clevel" or user.get("username") == uploaded_by

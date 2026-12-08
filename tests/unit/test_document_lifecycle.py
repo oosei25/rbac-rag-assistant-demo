@@ -9,6 +9,7 @@ from app.services.uploads import (
     DocumentIngestionError,
     DocumentLifecycleService,
     DocumentManagementError,
+    DocumentNotFoundError,
     DuplicateUploadError,
     UploadPermissionError,
     UploadTooLargeError,
@@ -198,8 +199,12 @@ def test_reindex_is_idempotent_and_management_is_owner_or_clevel(lifecycle):
     record = _upload(service)
     original_chunks = list(indexer.documents[record.id])
 
-    with pytest.raises(DocumentManagementError):
+    # Outside the read scope: indistinguishable from a missing document.
+    with pytest.raises(DocumentNotFoundError):
         service.reindex(record.id, {"username": "Bruce", "role": "marketing"})
+    # Inside the read scope but not the owner: an explicit permission error.
+    with pytest.raises(DocumentManagementError):
+        service.reindex(record.id, {"username": "Peter", "role": "engineering"})
 
     reindexed = service.reindex(
         record.id, {"username": "Cathy", "role": "clevel"}

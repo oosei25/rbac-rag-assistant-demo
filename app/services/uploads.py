@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Mapping
 
-from app.policy import can_manage_document, can_upload_document
+from app.policy import can_manage_document, can_read_document, can_upload_document
 from app.services.extraction import (
     DocumentExtractionError,
     DocumentValidationError,
@@ -246,6 +246,13 @@ class DocumentLifecycleService:
     ) -> DocumentRecord:
         record = self.registry.get(document_id)
         if record is None:
+            raise DocumentNotFoundError(document_id)
+        # Callers outside the document's read scope get the same answer as for
+        # a missing ID, so management endpoints cannot confirm that restricted
+        # documents exist. Only readers who are not managers see "forbidden".
+        if not can_read_document(
+            user.get("role", ""), record.department, record.sensitivity
+        ):
             raise DocumentNotFoundError(document_id)
         if not can_manage_document(user, record.uploaded_by):
             raise DocumentManagementError("Document management is not permitted")

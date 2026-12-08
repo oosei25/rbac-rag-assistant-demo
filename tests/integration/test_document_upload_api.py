@@ -125,7 +125,7 @@ def test_markdown_upload_list_detail_reindex_and_delete_lifecycle(upload_api):
     reindexed = client.post(
         f"/documents/{document_id}/reindex", auth=("Cathy", "cathyceo")
     )
-    assert forbidden_reindex.status_code == 403
+    assert forbidden_reindex.status_code == 404
     assert reindexed.status_code == 200
     assert reindexed.json()["chunk_count"] == body["chunk_count"]
 
@@ -135,7 +135,7 @@ def test_markdown_upload_list_detail_reindex_and_delete_lifecycle(upload_api):
     deleted = client.delete(
         f"/documents/{document_id}", auth=("Sam", "financepass")
     )
-    assert forbidden_delete.status_code == 403
+    assert forbidden_delete.status_code == 404
     assert deleted.status_code == 200
     assert deleted.json()["status"] == "deleted"
     assert document_id not in indexer.documents
@@ -191,6 +191,37 @@ def test_unknown_document_management_endpoints_return_not_found(upload_api):
     assert client.delete(
         "/documents/doc_missing", auth=("Cathy", "cathyceo")
     ).status_code == 404
+
+
+def test_management_hides_existence_outside_read_scope_but_forbids_readers(
+    upload_api,
+):
+    client, _, indexer = upload_api
+    created = _upload(
+        client,
+        auth=("Emma", "password"),
+        department="general",
+    )
+    assert created.status_code == 201
+    document_id = created.json()["document_id"]
+
+    # Marketing cannot read finance; a general doc is readable by engineering.
+    finance_doc = _upload(client).json()["document_id"]
+    out_of_scope = client.delete(
+        f"/documents/{finance_doc}", auth=("Bruce", "securepass")
+    )
+    missing = client.delete("/documents/doc_missing", auth=("Bruce", "securepass"))
+    assert out_of_scope.status_code == missing.status_code == 404
+    assert out_of_scope.json() == missing.json()
+
+    # Tony can read the general document, so 404 would be a lie: he gets 403.
+    assert client.post(
+        f"/documents/{document_id}/reindex", auth=("Tony", "password123")
+    ).status_code == 403
+    assert client.delete(
+        f"/documents/{document_id}", auth=("Tony", "password123")
+    ).status_code == 403
+    assert document_id in indexer.documents
 
 
 def test_upload_ingestion_runs_off_the_event_loop(upload_api, monkeypatch):
