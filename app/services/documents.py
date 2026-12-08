@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from app.policy import allowed_departments, allowed_sensitivities
 from app.schemas import DocumentDetail, DocumentSummary
@@ -61,10 +61,25 @@ class DocumentService:
         data_dir: Path | str,
         registry: DocumentRegistry | None = None,
         upload_dir: Path | str | None = None,
+        chunk_counter: Callable[[str], int] | None = None,
     ):
         self.data_dir = Path(data_dir)
         self.registry = registry
         self.upload_dir = Path(upload_dir) if upload_dir is not None else None
+        self.chunk_counter = chunk_counter
+
+    def _bundled_chunk_count(self, document_id: str) -> int | None:
+        """Report indexed chunks for a bundled file, or None when unknown.
+
+        Bundled files have no registry row, so the vector store is the only
+        record of what was indexed. Listing must not fail if it is unreachable.
+        """
+        if self.chunk_counter is None:
+            return None
+        try:
+            return max(0, int(self.chunk_counter(document_id)))
+        except Exception:
+            return None
 
     def _paths(self) -> Iterator[Path]:
         if not self.data_dir.exists():
@@ -90,9 +105,10 @@ class DocumentService:
             content = read_file(path)
             if not content:
                 continue
+            document_id = canonical_document_id(path, self.data_dir)
             documents.append(
                 DocumentSummary(
-                    document_id=canonical_document_id(path, self.data_dir),
+                    document_id=document_id,
                     path=safe_document_path(path, self.data_dir),
                     title=document_title(path, content),
                     department=department,
@@ -104,6 +120,7 @@ class DocumentService:
                     sensitivity="internal",
                     uploaded_by="bundled",
                     status="ready",
+                    chunk_count=self._bundled_chunk_count(document_id),
                     source_kind="bundled",
                 )
             )
@@ -166,6 +183,7 @@ class DocumentService:
                 sensitivity="internal",
                 uploaded_by="bundled",
                 status="ready",
+                chunk_count=self._bundled_chunk_count(document_id),
                 source_kind="bundled",
                 content=content,
             )

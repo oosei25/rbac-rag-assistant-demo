@@ -85,6 +85,7 @@ document_service = DocumentService(
     indexer_service.data_dir,
     registry=document_registry,
     upload_dir=UPLOAD_DIR,
+    chunk_counter=indexer_service.count_document_chunks,
 )
 
 _origins = [

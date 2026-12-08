@@ -40,6 +40,24 @@ def test_document_endpoints_require_auth_and_enforce_role(document_api):
     assert authorized.json()["content"] == "# Forecast\nRestricted numbers"
 
 
+def test_bundled_documents_report_indexed_chunk_counts(tmp_path):
+    data_dir = tmp_path / "data"
+    (data_dir / "general").mkdir(parents=True)
+    handbook = data_dir / "general" / "handbook.md"
+    handbook.write_text("# Handbook\nVisible policy", encoding="utf-8")
+    handbook_id = canonical_document_id(handbook, data_dir)
+
+    counted = DocumentService(data_dir, chunk_counter={handbook_id: 4}.__getitem__)
+    unreachable = DocumentService(
+        data_dir, chunk_counter=lambda _document_id: (_ for _ in ()).throw(OSError())
+    )
+
+    assert [doc.chunk_count for doc in counted.list_for_role("employee")] == [4]
+    assert counted.get_for_role(handbook_id, "employee").chunk_count == 4
+    assert [doc.chunk_count for doc in unreachable.list_for_role("employee")] == [None]
+    assert [doc.chunk_count for doc in DocumentService(data_dir).list_for_role("employee")] == [None]
+
+
 def test_invalid_basic_auth_is_401_with_challenge(document_api):
     client, _, _ = document_api
     response = client.get("/documents", auth=("Emma", "wrong"))
