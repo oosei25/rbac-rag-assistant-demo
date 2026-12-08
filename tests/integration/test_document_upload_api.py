@@ -191,3 +191,26 @@ def test_unknown_document_management_endpoints_return_not_found(upload_api):
     assert client.delete(
         "/documents/doc_missing", auth=("Cathy", "cathyceo")
     ).status_code == 404
+
+
+def test_upload_ingestion_runs_off_the_event_loop(upload_api, monkeypatch):
+    """Blocking extraction/embedding must not run on the server's event loop."""
+    import asyncio
+
+    client, _, _ = upload_api
+    lifecycle = main_module.document_lifecycle_service
+    original_upload = lifecycle.upload
+    observed: dict[str, bool] = {}
+
+    def recording_upload(**kwargs):
+        try:
+            asyncio.get_running_loop()
+            observed["on_event_loop"] = True
+        except RuntimeError:
+            observed["on_event_loop"] = False
+        return original_upload(**kwargs)
+
+    monkeypatch.setattr(lifecycle, "upload", recording_upload)
+
+    assert _upload(client).status_code == 201
+    assert observed == {"on_event_loop": False}

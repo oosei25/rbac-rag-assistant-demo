@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from ollama import Client
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.schemas import (
@@ -171,7 +172,11 @@ async def upload_document(
 ):
     content = await file.read(document_lifecycle_service.max_upload_bytes + 1)
     try:
-        record = document_lifecycle_service.upload(
+        # Extraction and embedding are synchronous and CPU-heavy; running them
+        # on the event loop would stall every other request (including
+        # /healthz) for the duration of the upload.
+        record = await run_in_threadpool(
+            document_lifecycle_service.upload,
             user=user,
             filename=file.filename or "",
             media_type=file.content_type or "",
