@@ -1,7 +1,10 @@
 services:
   qdrant:
     image: qdrant/qdrant:v1.20.3
-    ports: ["6333:6333"]
+    # All ports bind to loopback only: Qdrant and Ollama have no authentication,
+    # so they must not be reachable from the local network. Services talk to
+    # each other over the internal compose network, not these published ports.
+    ports: ["127.0.0.1:6333:6333"]
     volumes:
       - qdrant_storage:/qdrant/storage
     healthcheck:
@@ -12,7 +15,7 @@ services:
 
   ollama:
     image: ollama/ollama:0.40.21
-    ports: ["11434:11434"]
+    ports: ["127.0.0.1:11434:11434"]
     volumes:
       - ollama_models:/root/.ollama
     restart: unless-stopped
@@ -53,7 +56,7 @@ services:
         condition: service_healthy
       ollama:
         condition: service_healthy
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000"]
     volumes:
       - ./resources:/app/resources:ro
       - hf_cache:/root/.cache/huggingface
@@ -74,7 +77,7 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    ports: ["8501:8501"]
+    ports: ["127.0.0.1:8501:8501"]
 
 volumes:
   qdrant_storage:
