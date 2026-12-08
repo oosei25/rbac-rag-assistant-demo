@@ -63,7 +63,9 @@ def test_source_card_view_omits_path_and_internal_document_id():
         "section": "Overview",
         "score": 0.875,
         "snippet": "Authorized excerpt",
+        "page": None,
+        "media_type": None,
+        "source_kind": "bundled",
     }
     assert "path" not in card
     assert "document_id" not in card
-
