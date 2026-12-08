@@ -43,6 +43,11 @@ services:
       CHROMA_DIST_MAX: "${CHROMA_DIST_MAX:-0.75}"
       LEXICAL_MIN: "${LEXICAL_MIN:-0.04}"
       MAX_CHUNKS_PER_DOCUMENT: "${MAX_CHUNKS_PER_DOCUMENT:-3}"
+      UPLOAD_DIR: "${UPLOAD_DIR:-/app/data/uploads/files}"
+      DOCUMENT_REGISTRY_PATH: "${DOCUMENT_REGISTRY_PATH:-/app/data/uploads/registry.sqlite3}"
+      MAX_UPLOAD_BYTES: "${MAX_UPLOAD_BYTES:-10485760}"
+      UPLOAD_CHUNK_SIZE: "${UPLOAD_CHUNK_SIZE:-800}"
+      UPLOAD_CHUNK_OVERLAP: "${UPLOAD_CHUNK_OVERLAP:-150}"
     depends_on:
       qdrant:
         condition: service_healthy
@@ -52,6 +57,7 @@ services:
     volumes:
       - ./resources:/app/resources:ro
       - hf_cache:/root/.cache/huggingface
+      - upload_data:/app/data/uploads
     healthcheck:
       test: ["CMD", "python", "-c", "import json,urllib.request; assert json.load(urllib.request.urlopen('http://localhost:8000/healthz'))['index_ready']"]
       interval: 10s
@@ -74,3 +80,4 @@ volumes:
   qdrant_storage:
   ollama_models:
   hf_cache:
+  upload_data:

@@ -31,6 +31,9 @@ ENV VECTOR_DB=qdrant \
     ST_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
     OLLAMA_HOST=http://ollama:11434 \
     OLLAMA_MODEL=qwen2.5:3b-instruct \
+    UPLOAD_DIR=/app/data/uploads/files \
+    DOCUMENT_REGISTRY_PATH=/app/data/uploads/registry.sqlite3 \
+    MAX_UPLOAD_BYTES=10485760 \
     AUTO_INDEX=1
 
 EXPOSE 8000

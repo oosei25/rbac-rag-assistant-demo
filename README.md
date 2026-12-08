@@ -17,7 +17,8 @@ The stack uses Streamlit for the user interface, FastAPI for the backend API, Qd
 - C-level-gated Security Lab comparisons for evaluating one question under two demo roles.
 - Local LLM runtime through Ollama, with no hosted LLM required by default.
 - Qdrant-backed semantic search with optional Chroma support.
-- API-backed document explorer with server-side authorization.
+- Live PDF and Markdown upload with SQLite lifecycle metadata and immediate retrieval.
+- API-backed document explorer and upload management with server-side authorization.
 - Admin reindex action for Engineering and C-level users.
 - Session-local usage analytics for demo and evaluation workflows.
 - Deterministic correctness, authorization, adversarial, citation, and thread-isolation evaluations.
@@ -36,11 +37,14 @@ flowchart LR
     Graph["LangGraph workflow"]
     Lab["Security Lab comparison"]
     Indexer["Indexer service"]
-    Explorer["Authorized document API"]
+    Documents["Authorized document APIs"]
+    Registry[("SQLite document registry")]
+    Extraction["PDF / Markdown extraction"]
   end
 
   subgraph Data["Knowledge Base"]
     Docs["resources/data/<department>"]
+    Uploads["data/uploads/<document-id>"]
     Qdrant["Qdrant vector store"]
   end
 
@@ -52,9 +56,13 @@ flowchart LR
   Auth --> Rag
   Auth --> Graph
   Auth --> Lab
-  Auth --> Explorer
+  Auth --> Documents
+  Documents --> Registry
+  Documents --> Uploads
+  Documents --> Extraction
+  Extraction --> Indexer
   Docs --> Indexer
-  Docs --> Explorer
+  Docs --> Documents
   Indexer --> Qdrant
   Rag --> Qdrant
   Graph --> Qdrant
@@ -63,7 +71,7 @@ flowchart LR
   Graph --> Ollama
   Rag -->|"answer + structured citations"| Streamlit
   Graph -->|"answer + structured citations"| Streamlit
-  Explorer -->|"authorized documents only"| Streamlit
+  Documents -->|"authorized documents only"| Streamlit
 ```
 
 ## Repository Layout
@@ -79,7 +87,7 @@ flowchart LR
 |   `-- policy.py           # Role-to-department access policy
 |-- docs/                   # Screenshots
 |-- evals/                  # Deterministic fixtures, fakes, and report runner
-|-- pages/                  # Explorer, analytics, admin, and Security Lab views
+|-- pages/                  # Explorer, upload, analytics, admin, and Security Lab views
 |-- resources/data/         # Sample department documents
 |-- scripts/                # CLI utilities
 |-- tests/                  # Unit, integration, security, and explicit E2E tiers
@@ -141,7 +149,7 @@ docker compose up -d qdrant ollama
 docker compose exec ollama ollama pull qwen2.5:3b-instruct
 ```
 
-Start the API. `AUTO_INDEX=1` is the default and rebuilds the index before the API becomes ready:
+Start the API. `AUTO_INDEX=1` is the default and refreshes bundled documents before the API becomes ready while preserving uploaded-document vectors:
 
 ```bash
 PYTHONPATH=. \
@@ -191,11 +199,30 @@ authorized excerpt. Rejected document metadata is never included in the trace.
 
 ### Document Explorer
 
-The document explorer calls authenticated FastAPI endpoints. The API filters documents by role before reading or returning their content; the Streamlit container does not contain the knowledge-base files.
+The document explorer calls authenticated FastAPI endpoints. It shows bundled
+and live documents with their type, sensitivity, uploader, date, lifecycle
+status, and verified chunk count. The API filters documents by role before
+reading or returning content; the Streamlit container does not contain the
+knowledge-base files.
 
 <p align="center">
   <img src="docs/screenshot-docs.png" alt="Document explorer" width="750">
 </p>
+
+### Upload Document
+
+The upload page accepts PDF, `.md`, and `.markdown` files up to 10 MiB by
+default. Its department and sensitivity choices come from the authenticated API
+policy. Department users can upload to their department and General, employees
+can upload only to General, and C-level users can upload to every configured
+department. All current roles can assign only the `internal` sensitivity.
+
+The API repeats every authorization check; changing form fields manually cannot
+broaden access. Upload owners can reindex or delete their documents, while the
+C-level role can manage every upload. Exact content duplicates in the same
+department and sensitivity return HTTP 409. Replacement/version relationships
+are deliberately deferred: uploads never silently overwrite another document,
+and each accepted record remains version 1.
 
 ### Admin Tools
 
@@ -225,7 +252,11 @@ explainability feature from becoming a cross-role data-access bypass.
 | `GET` | `/version` | Runtime model and vector database settings |
 | `GET` | `/login` | Validate Basic Auth credentials |
 | `GET` | `/documents` | List documents authorized for the signed-in role |
+| `GET` | `/documents/upload-policy` | Return the signed-in role's upload scopes and limits |
 | `GET` | `/documents/{document_id}` | Read one authorized document |
+| `POST` | `/documents/upload` | Validate, persist, extract, chunk, and index a PDF or Markdown upload |
+| `POST` | `/documents/{document_id}/reindex` | Idempotently replace one manageable upload's vector chunks |
+| `DELETE` | `/documents/{document_id}` | Delete vectors/file and retain an audit tombstone |
 | `POST` | `/chat/rag` | Single-turn RAG answer generation |
 | `POST` | `/chat/graph` | LangGraph answer generation with thread memory |
 | `POST` | `/security-lab/compare` | C-level-only side-by-side evaluation under two demo roles |
@@ -254,6 +285,28 @@ resources/data/
 ```
 
 The access policy is defined in `app/policy.py`. Each known role maps to an allowed set of departments; unknown roles map to no access. Retrieval applies the role filter before content can reach the model and rechecks returned metadata defensively. Intent inference can narrow retrieval to an allowed department, but it never grants access or rejects a request.
+
+Uploaded-document lifecycle metadata lives in SQLite rather than relying on the
+vector database as the source of truth. The default Docker volume stores the
+registry at `/app/data/uploads/registry.sqlite3` and server-generated files
+under `/app/data/uploads/files/<document-id>/original.<ext>`. Neither location
+is exposed by the API or committed to Git.
+
+The synchronous ingestion flow is:
+
+```text
+authenticated upload -> validate size/type -> authorize scope -> registry pending
+  -> server-controlled storage -> extract -> deterministic chunking
+  -> embed -> replace document vectors -> verify count -> registry ready
+```
+
+PDF extraction uses PyMuPDF and records one-based page metadata. Scanned or
+image-only PDFs fail with a clear OCR limitation; OCR and malware scanning are
+not part of this demo. Markdown extraction removes common presentation syntax
+and carries the nearest heading hierarchy into chunk and citation metadata.
+Failures remain visible in the registry as `failed`, partial vectors are
+removed, and only `ready` chunks can pass retrieval filters. Retrieved text is
+also explicitly delimited as untrusted data in model prompts.
 
 The retrieval order is:
 
@@ -286,6 +339,11 @@ Most runtime behavior is controlled through `.env`.
 | `MAX_CHUNKS_PER_DOCUMENT` | Diversification cap, constrained to `2`–`3` |
 | `RERANK_CE` | Enable optional cross-encoder reranking |
 | `PASSAGE_SELECTION` | Enable optional LLM passage selection |
+| `UPLOAD_DIR` | Server-only directory for uploaded source files |
+| `DOCUMENT_REGISTRY_PATH` | SQLite document registry path |
+| `MAX_UPLOAD_BYTES` | Maximum accepted upload size in bytes; defaults to 10 MiB |
+| `UPLOAD_CHUNK_SIZE` | Uploaded-document chunk size in words |
+| `UPLOAD_CHUNK_OVERLAP` | Uploaded-document chunk overlap in words |
 
 See `.env.example` for the full set of supported settings.
 
@@ -311,6 +369,10 @@ make test-integration
 make test-security
 ```
 
+Upload, extraction, registry, lifecycle, and retrieval tests use temporary
+storage and deterministic vector/model fakes. They do not need Qdrant, Ollama,
+or a downloaded embedding model.
+
 Generate machine-readable JSON and human-readable Markdown security evidence:
 
 ```bash
@@ -329,6 +391,12 @@ the full stack, then invoke it explicitly:
 ```bash
 E2E_API_URL=http://localhost:8000 make test-e2e
 ```
+
+To reset one upload, use its authenticated `DELETE /documents/{document_id}`
+endpoint. To erase every Docker-persisted upload and vector/model state for a
+fully clean demo, run `docker compose down -v` and then start the stack again.
+The latter also removes downloaded Ollama models and the Hugging Face cache, so
+those assets will be downloaded again.
 
 When explicitly selected, unavailable infrastructure is a failure rather than a
 skip. This keeps local or CI orchestration responsible for provisioning the
