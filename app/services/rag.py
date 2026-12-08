@@ -26,6 +26,7 @@ from app.services.rag_helpers import (
     citations_for_answer,
     cross_encoder_rerank,
     diversify_by_path,
+    has_citation_marker,
     keyword_slice_answer,
     lexical_filter,
     lexical_rerank,
@@ -41,6 +42,13 @@ from app.services.rag_helpers import (
 
 class RagBackendError(RuntimeError):
     """Raised when an allowed request cannot reach the generation backend."""
+
+
+CITATION_REPAIR_REQUEST = (
+    "Your answer has no snippet citations. Repeat the same answer, adding the "
+    "number of the snippet each fact came from in brackets, like [1], and end "
+    "with the line: Sources: [n], [m]"
+)
 
 
 class RagService:
@@ -59,7 +67,9 @@ class RagService:
         self.top_k = int(os.getenv("TOP_K", "6"))
         self.intent_narrowing = os.getenv("INTENT_NARROWING", "1") == "1"
         self.debug = os.getenv("DEBUG_RAG", "0") == "1"
-        self.use_keyword_fallback = os.getenv("USE_KEYWORD_FALLBACK", "1") == "1"
+        # Opt-in: the prompt reserves refusals for irrelevant context, so an
+        # extractive fallback would mostly override correct refusals.
+        self.use_keyword_fallback = os.getenv("USE_KEYWORD_FALLBACK", "0") == "1"
         self.passage_selection = os.getenv("PASSAGE_SELECTION", "0") == "1"
         self.passage_selection_k = int(os.getenv("PASSAGE_SELECTION_K", "5"))
         self.client = llm_client or Client(host=self.ollama_host)
@@ -115,6 +125,35 @@ class RagService:
             doc for index, doc in enumerate(docs, 1) if index in selected_ids
         ][: self.passage_selection_k]
         return selected or docs[: self.passage_selection_k]
+
+    def _repair_citations(self, prompt: dict, raw_answer: str) -> Optional[str]:
+        """Ask once for citations on an answer that has none.
+
+        Small local models sometimes drop citation markers from an otherwise
+        grounded answer. The uncited text is never returned: only a repaired
+        answer is, and it must still pass validate_answer like any other.
+        """
+        messages = [
+            *prompt["messages"],
+            {"role": "assistant", "content": raw_answer},
+            {"role": "user", "content": CITATION_REPAIR_REQUEST},
+        ]
+        try:
+            response = self.client.chat(
+                model=self.ollama_model,
+                messages=messages,
+                options=prompt["options"],
+            )
+        except Exception as exc:
+            if self.debug:
+                print("[rag] citation repair failed:", exc)
+            return None
+        repaired = sanitize_answer(
+            ((response.get("message", {}) or {}).get("content", "") or "").strip()
+        )
+        if not repaired or looks_like_deny(repaired):
+            return None
+        return repaired
 
     def _search_backend(self, vector, k: int, filt: dict):
         if self.search_backend is not None:
@@ -240,6 +279,10 @@ class RagService:
                     return self.deny_msg, [], "model_returned_no_grounded_answer"
             else:
                 return self.deny_msg, [], "model_returned_no_grounded_answer"
+
+        if not has_citation_marker(answer):
+            # Unknown citation IDs are not repaired: they signal fabrication.
+            answer = self._repair_citations(prompt, raw_answer) or answer
 
         if not validate_answer(answer, citations):
             return self.deny_msg, [], "answer_failed_citation_validation"

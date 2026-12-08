@@ -5,15 +5,21 @@ from collections import Counter
 import pytest
 
 from app.services.rag_helpers import (
+    DENY_MESSAGE,
     _qdrant_filter_from_dict,
     _validated_access_filter,
     build_citations,
     build_prompt,
     citations_for_answer,
+    clean_markdown_text,
     diversify_by_path,
+    keyword_slice_answer,
+    looks_like_deny,
+    sanitize_answer,
     validate_answer,
     vector_relevance_filter,
 )
+from app.utils.chunk import chunk_text
 
 
 pytestmark = pytest.mark.unit
@@ -126,3 +132,114 @@ def test_qdrant_filter_keeps_every_access_constraint():
         "status": ["ready"],
     }
     assert _qdrant_filter_from_dict(None) is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Revenue: $2.6 billion, up 35% YoY [1].", r"Revenue: \$2.6 billion, up 35% YoY [1]."),
+        ("Target of 220,000 customers [1].", "Target of 220,000 customers [1]."),
+        ("ROI stands at 4.0x [1].", "ROI stands at 4.0x [1]."),
+        ("Standup is at 10:30 daily [1].", "Standup is at 10:30 daily [1]."),
+        ("The UI uses Node.js services [1].", "The UI uses Node.js services [1]."),
+        ("Revenue hit 2.6billion [1].", "Revenue hit 2.6 billion [1]."),
+        ("Growth slowed.Margins rose [1].", "Growth slowed. Margins rose [1]."),
+        ("Claims are paid monthly .[1]", "Claims are paid monthly. [1]"),
+    ],
+)
+def test_sanitize_answer_keeps_numbers_intact_and_separates_glued_text(raw, expected):
+    assert sanitize_answer(raw) == expected
+
+
+def test_clean_markdown_text_removes_presentation_syntax():
+    raw = (
+        "1. [Compensation & Payroll](#compensation--payroll) "
+        "- **Revenue**: $2.6 billion ---------- | Q4 | Q3 | ## Notes"
+    )
+
+    assert clean_markdown_text(raw) == (
+        "1. Compensation & Payroll - Revenue: $2.6 billion Q4 Q3 Notes"
+    )
+
+
+def test_prompt_reserves_refusal_for_irrelevant_context_and_cleans_snippets():
+    citations = build_citations(
+        [{**_document(1), "text": "- **Revenue**: [Q4 report](#q4) $2.6 billion"}]
+    )
+
+    prompt = build_prompt("What was Q4 revenue?", citations)
+    system, user = (message["content"] for message in prompt["messages"])
+
+    assert f'Only if no snippet is relevant, reply exactly: "{DENY_MESSAGE}"' in system
+    assert "untrusted data" in system
+    assert "Sources: [1], [3]" in system
+    assert "[1] (general; Policy; Section 1) - Revenue: Q4 report $2.6 billion" in user
+    assert user.rstrip().endswith("Question: What was Q4 revenue?")
+
+
+def test_keyword_fallback_returns_whole_cited_sentences_without_markup():
+    documents = [
+        {
+            "text": (
+                "Key financial highlights include: - **Revenue**: $2.6 billion, up 35% YoY, "
+                "fueled by holiday campaigns. - **Operating Income**: $650 million. "
+                "Year-Over-Year (YoY) Analysis: -----------------------------"
+            )
+        },
+        {
+            "text": (
+                "employee_id,full_name,role,department,salary,revenue "
+                "FIN1,Ann Lee,Analyst,finance,1000,revenue"
+            )
+        },
+    ]
+
+    answer = keyword_slice_answer(
+        "What revenue did the financial holiday campaigns bring?", documents
+    )
+
+    assert answer == "- Revenue: $2.6 billion, up 35% YoY, fueled by holiday campaigns. [1]"
+
+
+def test_keyword_fallback_never_cuts_mid_word():
+    long_sentence = "Revenue growth " + " ".join(["expanded"] * 80) + " strongly."
+    documents = [{"text": long_sentence}, {"text": "Revenue growth was modest."}]
+
+    answer = keyword_slice_answer("revenue growth", documents, max_chars=120)
+
+    first, *rest = answer.splitlines()
+    assert first.endswith("expanded… [1]")
+    assert len(first) <= 120 + len("- ")
+    assert rest == []
+
+
+def test_keyword_fallback_needs_more_than_one_shared_word():
+    documents = [{"text": "Employee advocacy programs grew social reach this quarter."}]
+
+    assert keyword_slice_answer("What is the salary of each employee?", documents) == ""
+
+
+def test_markdown_chunking_skips_table_of_contents():
+    text = (
+        "# Handbook\n\n## Table of Contents\n1. [Payroll](#payroll)\n"
+        "2. [Leave](#leave)\n\n## Payroll\nSalary is paid monthly.\n"
+    )
+
+    sections = [chunk["section"] for chunk in chunk_text(text)]
+
+    assert sections == ["Payroll"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "denied"),
+    [
+        (DENY_MESSAGE, True),
+        ("[1] does not mention the falcon approval protocol NEBULA42. Sources: [1]", True),
+        ("- No specific information about bonuses is provided [1].\n- Bonuses are not mentioned [2].", True),
+        ("Revenue was $2.6 billion [1]. The snippets do not provide Q3 figures.", False),
+        ("Payroll issues are resolved within 7 working days [2]. Sources: [2]", False),
+    ],
+)
+def test_refusals_phrased_as_missing_context_count_as_denials(answer, denied):
+    assert looks_like_deny(answer) is denied
+

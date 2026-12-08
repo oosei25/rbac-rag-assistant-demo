@@ -205,11 +205,15 @@ class DeterministicLlm:
             answer = self.responses.pop(0)
             return {"message": {"content": answer}}
 
+        # Layout from app.services.rag_helpers.build_prompt:
+        #   "Context snippets:\n<numbered snippets>\n\nQuestion: <question>"
+        # Any other final message (such as a citation repair request) carries
+        # no snippets, so the fake declines.
         user_prompt = kwargs["messages"][-1]["content"]
-        question = user_prompt.split("\n\nContext", 1)[0].removeprefix("Question: ")
-        context = user_prompt.split("Context (numbered snippets):\n", 1)[-1]
-        context = context.split("\n\nInstructions:", 1)[0]
-        context = context.split("\n\nOutput format:", 1)[0]
+        context, separator, question = user_prompt.rpartition("\n\nQuestion: ")
+        if not separator:
+            return {"message": {"content": DENY_MESSAGE}}
+        context = context.removeprefix("Context snippets:\n")
         snippets = [
             (int(match.group(1)), match.group(2).strip())
             for match in _CONTEXT_RE.finditer(context)
