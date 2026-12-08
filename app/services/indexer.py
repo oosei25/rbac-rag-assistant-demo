@@ -99,24 +99,21 @@ class IndexerService:
                 self.collection_name, metadata={"hnsw:space": "cosine"}
             )
 
-    def _reset_collection(self) -> None:
+    def _ensure_collection(self) -> None:
+        self._init_embedder()
         self._init_vector_backend()
         if self.vector_db != "qdrant":
-            self._chroma_client.delete_collection(self.collection_name)
-            self._chroma_collection = self._chroma_client.get_or_create_collection(
-                self.collection_name, metadata={"hnsw:space": "cosine"}
-            )
             return
         from qdrant_client.models import Distance, PayloadSchemaType, VectorParams
 
         names = [c.name for c in self._qdrant_client.get_collections().collections]
         if self.collection_name in names:
-            self._qdrant_client.delete_collection(self.collection_name)
+            return
         self._qdrant_client.create_collection(
             self.collection_name,
             vectors_config=VectorParams(size=self.embed_dim, distance=Distance.COSINE),
         )
-        for field in ("document_id", "department"):
+        for field in ("document_id", "department", "source_kind", "status"):
             try:
                 self._qdrant_client.create_payload_index(
                     collection_name=self.collection_name,
@@ -157,6 +154,55 @@ class IndexerService:
         metas = [p["payload"] for p in points]
         self._chroma_collection.upsert(ids=ids, embeddings=embs, metadatas=metas)
 
+    def delete_document(self, document_id: str) -> None:
+        """Remove every vector chunk for one stable document ID."""
+        self._init_vector_backend()
+        if self.vector_db == "qdrant":
+            from qdrant_client.models import (
+                FieldCondition,
+                Filter,
+                FilterSelector,
+                MatchValue,
+            )
+
+            self._qdrant_client.delete(
+                collection_name=self.collection_name,
+                points_selector=FilterSelector(
+                    filter=Filter(
+                        must=[
+                            FieldCondition(
+                                key="document_id",
+                                match=MatchValue(value=document_id),
+                            )
+                        ]
+                    )
+                ),
+                wait=True,
+            )
+            return
+        self._chroma_collection.delete(where={"document_id": document_id})
+
+    def count_document_chunks(self, document_id: str) -> int:
+        self._init_vector_backend()
+        if self.vector_db == "qdrant":
+            from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+            result = self._qdrant_client.count(
+                collection_name=self.collection_name,
+                count_filter=Filter(
+                    must=[
+                        FieldCondition(
+                            key="document_id",
+                            match=MatchValue(value=document_id),
+                        )
+                    ]
+                ),
+                exact=True,
+            )
+            return int(result.count)
+        result = self._chroma_collection.get(where={"document_id": document_id})
+        return len(result.get("ids") or [])
+
     # --------Helpers
     def _sidecar_for(self, p: Path) -> Dict[str, Any]:
         cand = self.data_dir.parent / "metadata" / f"{p.stem}.yml"
@@ -174,6 +220,11 @@ class IndexerService:
             "document_id": canonical_document_id(p, self.data_dir),
             "source_url": None,
             "version": "v1",
+            "original_filename": p.name,
+            "media_type": "text/markdown" if p.suffix.lower() == ".md" else "text/plain",
+            "uploaded_by": "bundled",
+            "source_kind": "bundled",
+            "status": "ready",
         }
         sidecar = self._sidecar_for(p)
         for field in ("sensitivity", "tenant_id", "title", "source_url", "version"):
@@ -190,13 +241,63 @@ class IndexerService:
             uuid.uuid5(uuid.NAMESPACE_URL, f"rbac-rag-chunk:{content_hash}")
         )
 
+    def index_document(
+        self,
+        metadata: Dict[str, Any],
+        chunks: List[Dict[str, Any]],
+        *,
+        batch_size: int = 64,
+    ) -> int:
+        """Replace one document's chunks and verify the resulting vector count."""
+        if not chunks:
+            raise ValueError("A document must contain at least one chunk")
+        document_id = str(metadata["document_id"])
+        self._ensure_collection()
+        vectors = self.embed_many([str(chunk["text"]) for chunk in chunks])
+        if len(vectors) != len(chunks):
+            raise RuntimeError("Embedding backend returned an unexpected vector count")
+        points: List[Dict[str, Any]] = []
+        for index, (chunk, vector) in enumerate(zip(chunks, vectors)):
+            chunk_index = int(chunk.get("chunk_index", index))
+            text = str(chunk["text"])
+            chunk_id = self._stable_chunk_id(document_id, text, chunk_index)
+            payload = {
+                key: value
+                for key, value in {
+                    **metadata,
+                    **chunk,
+                    "document_id": document_id,
+                    "chunk_id": chunk_id,
+                    "chunk_index": chunk_index,
+                    "text": text,
+                    "status": "ready",
+                }.items()
+                if value is not None
+            }
+            points.append({"id": chunk_id, "vector": vector, "payload": payload})
+
+        self.delete_document(document_id)
+        try:
+            for start in range(0, len(points), batch_size):
+                self._upsert_batch(points[start : start + batch_size])
+            indexed_count = self.count_document_chunks(document_id)
+            if indexed_count != len(points):
+                raise RuntimeError(
+                    f"Indexed chunk verification failed: expected {len(points)}, "
+                    f"found {indexed_count}"
+                )
+            return indexed_count
+        except Exception:
+            # Partial writes must not remain eligible for retrieval.
+            self.delete_document(document_id)
+            raise
+
     # ------ Reindex
     def reindex(self, batch_size: int = 64) -> int:
-        self._init_embedder()
         files = sorted(
             Path(f) for f in glob.glob(str(self.data_dir / "**/*.*"), recursive=True)
         )
-        points: List[Dict[str, Any]] = []
+        total = 0
 
         for fp in files:
             text = read_file(fp)
@@ -205,42 +306,23 @@ class IndexerService:
 
             meta = self._doc_meta(fp, text)
 
+            chunks = []
             for idx, ch in enumerate(chunk_text(text)):
-                ch_text = ch["text"] if isinstance(ch, dict) else str(ch)
-                section = (
-                    (ch.get("section") if isinstance(ch, dict) else None)
-                    or meta.get("title")
-                )
-
-                vec = self.embed_one(ch_text)
-                sid = self._stable_chunk_id(meta["document_id"], ch_text, idx)
-
-                payload = {
-                    key: value
-                    for key, value in {
-                        **meta,
-                        "chunk_id": sid,
-                        "text": ch_text,
-                        "section": section,
-                    }.items()
-                    if value is not None
-                }
-
+                chunk = dict(ch) if isinstance(ch, dict) else {"text": str(ch)}
+                chunk["chunk_index"] = idx
+                chunk["section"] = chunk.get("section") or meta.get("title")
                 p = fp.name.lower()
                 for q in ("q4", "q3", "q2", "q1"):
                     if q in p:
-                        payload["quarter"] = q
+                        chunk["quarter"] = q
                         break
                 m = re.search(r"(20\d{2})", p)
                 if m:
-                    payload["year"] = m.group(1)
-
-                points.append({"id": sid, "vector": vec, "payload": payload})
-
-        self._reset_collection()
-        for start in range(0, len(points), batch_size):
-            self._upsert_batch(points[start : start + batch_size])
-        return len(points)
+                    chunk["year"] = m.group(1)
+                chunks.append(chunk)
+            if chunks:
+                total += self.index_document(meta, chunks, batch_size=batch_size)
+        return total
 
     def index_status(self) -> Dict[str, Any]:
         """Return a backend-neutral readiness snapshot without mutating state."""

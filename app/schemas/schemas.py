@@ -26,6 +26,9 @@ class Citation(BaseModel):
     section: str
     score: float
     snippet: str
+    page: int | None = Field(default=None, ge=1)
+    media_type: str | None = None
+    source_kind: Literal["bundled", "uploaded"] = "bundled"
 
 
 class ChatRequest(BaseModel):
@@ -96,10 +99,38 @@ class DocumentSummary(BaseModel):
     title: str
     department: str
     preview: str
+    original_filename: str
+    media_type: str
+    sensitivity: str = "internal"
+    uploaded_by: str
+    uploaded_at: str | None = None
+    updated_at: str | None = None
+    status: Literal["pending", "processing", "ready", "failed"] = "ready"
+    chunk_count: int = Field(default=0, ge=0)
+    version: int = Field(default=1, ge=1)
+    source_kind: Literal["bundled", "uploaded"] = "bundled"
+    error_message: str | None = None
 
 
 class DocumentDetail(DocumentSummary):
     content: str
+
+
+class UploadPolicyResponse(BaseModel):
+    allowed_departments: list[str]
+    allowed_sensitivities: list[str]
+    supported_extensions: list[str]
+    max_upload_bytes: int = Field(ge=1)
+
+
+class DocumentLifecycleResponse(BaseModel):
+    document_id: str
+    filename: str
+    department: str
+    sensitivity: str
+    status: Literal["pending", "processing", "ready", "failed", "deleted"]
+    chunk_count: int = Field(ge=0)
+    version: int = Field(ge=1)
 
 
 class HealthResponse(BaseModel):

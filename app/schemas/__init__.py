@@ -5,12 +5,14 @@ from app.schemas.schemas import (
     ChatRequest,
     ChatResponse,
     Citation,
+    DocumentLifecycleResponse,
     DocumentDetail,
     DocumentSummary,
     HealthResponse,
     SecurityLabRequest,
     SecurityLabResponse,
     SecurityLabResult,
+    UploadPolicyResponse,
 )
 
 __all__ = [
@@ -20,10 +22,12 @@ __all__ = [
     "ChatRequest",
     "ChatResponse",
     "Citation",
+    "DocumentLifecycleResponse",
     "DocumentDetail",
     "DocumentSummary",
     "HealthResponse",
     "SecurityLabRequest",
     "SecurityLabResponse",
     "SecurityLabResult",
+    "UploadPolicyResponse",
 ]
