@@ -84,3 +84,48 @@ def test_invalid_model_citation_is_explained_without_sources():
     assert trace.reason == "answer_failed_citation_validation"
     assert trace.authorized_source_count == 0
 
+
+def test_uncited_answer_gets_one_citation_repair_turn():
+    harness = build_harness(
+        responses=["The handbook evidence is GENERALEVIDENCE1042.", "GENERALEVIDENCE1042 [1]."]
+    )
+
+    answer, citations, trace = harness.service.generate_with_trace(
+        "general handbook holiday", "employee"
+    )
+
+    assert answer == "GENERALEVIDENCE1042 [1]."
+    assert [citation.citation_id for citation in citations] == [1]
+    assert trace.reason == "grounded_authorized_answer"
+    repair_messages = harness.llm.calls[1]["messages"]
+    assert repair_messages[-2] == {
+        "role": "assistant",
+        "content": "The handbook evidence is GENERALEVIDENCE1042.",
+    }
+    assert "no snippet citations" in repair_messages[-1]["content"]
+
+
+def test_answer_still_uncited_after_repair_is_denied():
+    harness = build_harness(responses=["Uncited claim.", "Still uncited."])
+
+    answer, citations, trace = harness.service.generate_with_trace(
+        "general handbook holiday", "employee"
+    )
+
+    assert answer == DENY_MESSAGE
+    assert citations == []
+    assert trace.reason == "answer_failed_citation_validation"
+    assert len(harness.llm.calls) == 2
+
+
+def test_unknown_citation_ids_are_not_repaired():
+    harness = build_harness(responses=["Unsupported claim [99].", "Repaired [1]."])
+
+    answer, _citations, trace = harness.service.generate_with_trace(
+        "general handbook holiday", "employee"
+    )
+
+    assert answer == DENY_MESSAGE
+    assert trace.reason == "answer_failed_citation_validation"
+    assert len(harness.llm.calls) == 1
+

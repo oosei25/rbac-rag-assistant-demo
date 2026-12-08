@@ -117,13 +117,17 @@ def test_live_pdf_upload_rbac_retrieval_and_delete_flow():
     api_url = api_url.rstrip("/")
     username = os.getenv("E2E_UPLOAD_USERNAME", "Tony")
     password = os.getenv("E2E_UPLOAD_PASSWORD", "password123")
+    # The token appears only in the document. The question names the protocol
+    # but not the token, so an answer containing it proves retrieval (when
+    # authorized) or a leak (when not), rather than an echo of the question.
     token = f"NEBULA{uuid.uuid4().hex[:10].upper()}"
+    protocol = f"falcon{uuid.uuid4().hex[:6]}"
     pdf = pymupdf.open()
     pdf.new_page()
     evidence_page = pdf.new_page()
     evidence_page.insert_text(
         (72, 72),
-        f"The engineering falcon approval protocol is confirmed by {token}.",
+        f"The engineering {protocol} approval protocol is confirmed by {token}.",
     )
     content = pdf.tobytes()
     pdf.close()
@@ -137,7 +141,7 @@ def test_live_pdf_upload_rbac_retrieval_and_delete_flow():
         password=password,
     )
     document_id = created["document_id"]
-    question = f"What confirms the engineering falcon approval protocol {token}?"
+    question = f"What confirms the engineering {protocol} approval protocol?"
     try:
         authorized = _request(
             f"{api_url}/chat/rag",

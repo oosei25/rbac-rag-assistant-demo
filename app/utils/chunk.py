@@ -2,23 +2,32 @@ import re
 from typing import Any, Dict, Iterable, List
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$", re.M)
+# Navigation-only sections repeat other headings as links. They match many
+# queries lexically but never answer one, so they are not indexed.
+_NAVIGATION_SECTIONS = {"contents", "table of contents"}
+
+
+def _is_content_section(section: str) -> bool:
+    return section.strip().strip("#").strip().lower() not in _NAVIGATION_SECTIONS
+
 
 def _by_headings(text: str) -> List[Dict[str, str]]:
     # split into sections; keep title for downstream rerank
     parts = []
     last = 0
     current = {"section": "Document", "text": ""}
-    for m in _HEADING.finditer(text):
-        # flush previous
-        current["text"] += text[last:m.start()]
-        if current["text"].strip():
+
+    def flush() -> None:
+        if current["text"].strip() and _is_content_section(current["section"]):
             parts.append({"section": current["section"], "text": current["text"].strip()})
-        # start new
+
+    for m in _HEADING.finditer(text):
+        current["text"] += text[last:m.start()]
+        flush()
         current = {"section": m.group(2).strip(), "text": ""}
         last = m.end()
     current["text"] += text[last:]
-    if current["text"].strip():
-        parts.append({"section": current["section"], "text": current["text"].strip()})
+    flush()
     return parts
 
 def chunk_segments(

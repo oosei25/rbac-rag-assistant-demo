@@ -87,7 +87,7 @@ SECURITY_LAB_PRESETS = [
     },
     {
         "label": "Employee vs HR — compensation",
-        "question": "Summarize the available compensation information.",
+        "question": "What does the HR data say about payroll and compensation?",
         "left_role": "employee",
         "right_role": "hr",
     },

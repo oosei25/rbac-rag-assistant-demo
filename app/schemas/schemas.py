@@ -106,7 +106,8 @@ class DocumentSummary(BaseModel):
     uploaded_at: str | None = None
     updated_at: str | None = None
     status: Literal["pending", "processing", "ready", "failed"] = "ready"
-    chunk_count: int = Field(default=0, ge=0)
+    # None means the count is unknown (bundled file, vector store unreachable).
+    chunk_count: int | None = Field(default=None, ge=0)
     version: int = Field(default=1, ge=1)
     source_kind: Literal["bundled", "uploaded"] = "bundled"
     error_message: str | None = None

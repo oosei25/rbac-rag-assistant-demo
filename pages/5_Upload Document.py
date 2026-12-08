@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 
 import requests
@@ -58,6 +59,8 @@ uploaded_file = st.file_uploader(
     "PDF or Markdown file",
     type=["pdf", "md", "markdown"],
     accept_multiple_files=False,
+    # Show and enforce the API's limit instead of Streamlit's 200 MB default.
+    max_upload_size=max(1, math.ceil(max_bytes / (1024 * 1024))) if max_bytes else None,
 )
 form_columns = st.columns(2)
 with form_columns[0]:
