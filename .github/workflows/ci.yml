@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.13" # keep in step with the uv image in Dockerfile.*
+
+jobs:
+  test:
+    name: Tests and security evals (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # --locked fails if uv.lock is out of date with pyproject.toml.
+      - name: Install locked dependencies
+        run: uv sync --locked --all-extras
+
+      # Deterministic tiers only: no model, vector database or network needed.
+      - name: Unit, integration and security tests
+        run: make test
+
+      - name: Security evaluation report
+        run: make security-report SECURITY_REPORT_DIR="$RUNNER_TEMP/security-evals"
+
+      - name: Upload security evaluation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-evals-py${{ matrix.python }}
+          path: ${{ runner.temp }}/security-evals
+          if-no-files-found: ignore
+
+  docker:
+    name: Docker images build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate compose file
+        run: docker compose config --quiet
+
+      - name: Build API image
+        run: docker build --file Dockerfile.api --tag rbac-rag-api:ci .
+
+      - name: Build Streamlit image
+        run: docker build --file Dockerfile.streamlit --tag rbac-rag-web:ci .
+
+      - name: Smoke-test the API image imports
+        run: >
+          docker run --rm --env AUTO_INDEX=0 rbac-rag-api:ci
+          python -c "import torch, app.main; print('torch', torch.__version__)"

@@ -5,6 +5,8 @@ from collections import Counter
 import pytest
 
 from app.services.rag_helpers import (
+    _qdrant_filter_from_dict,
+    _validated_access_filter,
     build_citations,
     build_prompt,
     citations_for_answer,
@@ -70,3 +72,57 @@ def test_citation_ids_match_prompt_order_and_answer_subset():
     assert not validate_answer("Unsupported [3].", citations)
     assert not validate_answer("Uncited claim.", citations)
 
+
+
+def _access_filter(**overrides) -> dict:
+    base = {
+        "department": {"$in": ["finance", "general"]},
+        "sensitivity": {"$in": ["internal"]},
+        "status": {"$in": ["ready"]},
+    }
+    base.update(overrides)
+    return base
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        {},
+        {"sensitivity": {"$in": ["internal"]}},
+        _access_filter(department={"$in": []}),
+        _access_filter(sensitivity={"$in": []}),
+        _access_filter(status={}),
+        _access_filter(sensitivity=None),
+    ],
+    ids=[
+        "empty",
+        "no-department",
+        "empty-department",
+        "empty-sensitivity",
+        "missing-in",
+        "null-expression",
+    ],
+)
+def test_access_filters_fail_closed_on_empty_constraints(bad_filter):
+    # An empty value list must never be dropped (which would mean "no
+    # restriction"); it has to stop retrieval for both vector backends.
+    with pytest.raises(ValueError):
+        _validated_access_filter(bad_filter)
+    with pytest.raises(ValueError):
+        _qdrant_filter_from_dict(bad_filter)
+
+
+def test_qdrant_filter_keeps_every_access_constraint():
+    qfilter = _qdrant_filter_from_dict(_access_filter())
+
+    constraints = {
+        condition.key: getattr(condition.match, "any", None)
+        or [condition.match.value]
+        for condition in qfilter.must
+    }
+    assert constraints == {
+        "department": ["finance", "general"],
+        "sensitivity": ["internal"],
+        "status": ["ready"],
+    }
+    assert _qdrant_filter_from_dict(None) is None

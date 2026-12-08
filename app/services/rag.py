@@ -6,7 +6,11 @@ from typing import Callable, List, Optional, Tuple
 
 from ollama import Client
 
-from app.policy import allowed_departments, infer_requested_departments
+from app.policy import (
+    allowed_departments,
+    allowed_sensitivities,
+    infer_requested_departments,
+)
 from app.schemas import (
     AccessDecisionTrace,
     AppliedAccessFilter,
@@ -120,14 +124,19 @@ class RagService:
         return chroma_search(vector, k, filt)
 
     @staticmethod
-    def _dept_filter(departments: set[str]) -> dict:
-        return {"department": {"$in": sorted(departments)}}
+    def _access_filter(departments: set[str], sensitivities: set[str]) -> dict:
+        return {
+            "department": {"$in": sorted(departments)},
+            "sensitivity": {"$in": sorted(sensitivities)},
+            "status": {"$in": ["ready"]},
+        }
 
     def retrieve_with_trace(
         self, query_text: str, role: str, k: Optional[int] = None
     ) -> Tuple[List[dict], dict]:
         k = k or self.top_k
         allowed = set(allowed_departments(role))
+        allowed_sensitivity = set(allowed_sensitivities(role))
         requested = infer_requested_departments(query_text)
         diagnostics = {
             "allowed_departments": sorted(allowed),
@@ -141,7 +150,7 @@ class RagService:
 
         # This check precedes embedding and vector search. An unknown role can
         # never turn an empty filter into an unfiltered backend request.
-        if not allowed:
+        if not allowed or not allowed_sensitivity:
             return [], diagnostics
 
         retrieval_departments = allowed
@@ -157,7 +166,7 @@ class RagService:
             self._search_backend(
                 vector,
                 fetch_k,
-                self._dept_filter(retrieval_departments),
+                self._access_filter(retrieval_departments, allowed_sensitivity),
             )
         )
         if retrieval_departments != allowed:
@@ -167,7 +176,7 @@ class RagService:
                 self._search_backend(
                     vector,
                     fetch_k,
-                    self._dept_filter(allowed),
+                    self._access_filter(allowed, allowed_sensitivity),
                 )
             )
             diagnostics["fallback_filter_departments"] = sorted(allowed)
@@ -177,7 +186,11 @@ class RagService:
         # Defense in depth: reject backend results outside the authenticated
         # policy even if a vector backend ignores or misapplies its filter.
         candidates = [
-            item for item in candidates if item.get("department") in allowed
+            item
+            for item in candidates
+            if item.get("department") in allowed
+            and item.get("sensitivity", "internal") in allowed_sensitivity
+            and item.get("status", "ready") == "ready"
         ]
         diagnostics["authorized_after_policy"] = len(candidates)
         candidates = lexical_filter(query_text, candidates)

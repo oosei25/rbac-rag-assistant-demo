@@ -1,24 +1,61 @@
 [project]
-name = "rag-rbac-chatbot-01"
+name = "rbac-rag-assistant"
 version = "0.1.0"
-description = "Internal Chatbot with Role Based Access Control"
+description = "Local-first RAG assistant with role-based access control"
 readme = "README.md"
-requires-python = ">=3.10"
-dependencies = [
-    "chromadb",
-    "fastapi[standard]>=0.115.12",
+# chromadb pulls in onnxruntime, which no longer ships Python 3.10 wheels.
+requires-python = ">=3.11"
+# Dependencies live in the extras below so each Docker image installs only its
+# own slice of uv.lock: `api` for FastAPI, `web` for Streamlit.
+dependencies = []
+
+[project.optional-dependencies]
+api = [
+    "chromadb>=0.5",
+    "fastapi>=0.115.12",
     "langgraph",
     "ollama",
     "openai",
     "pandas",
+    "pydantic>=2",
+    "pymupdf>=1.24.3",       # `import pymupdf` module name
+    "python-multipart",
     "pyyaml",
-    "qdrant-client",
+    "qdrant-client>=1.10",   # QdrantClient.query_points
     "sentence-transformers",
+    # Direct dependency so [tool.uv.sources] can route it to the CPU index.
+    "torch",
+    "uvicorn[standard]",
+]
+web = [
+    "pandas",
+    "requests",
+    "streamlit",
 ]
 
-[project.optional-dependencies]
-web = ["requests", "streamlit"]
-dev = ["pytest"]
+[dependency-groups]
+dev = [
+    "httpx",                 # fastapi.testclient
+    "pytest>=8",
+]
+
+[tool.uv]
+# An application, not a distributable package: `uv sync` installs only its
+# dependencies, never the project itself.
+package = false
+
+# Linux (Docker images and CI) uses CPU-only torch wheels instead of the
+# default CUDA build and its multi-GB nvidia-* dependencies. macOS uses PyPI,
+# whose wheels are already CPU/MPS-only.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.pytest.ini_options]
 minversion = "8.0"

@@ -1,9 +1,15 @@
 # Backend (FastAPI) image
-FROM python:3.11-slim
+FROM python:3.11-slim-trixie
 
-ENV PIP_NO_CACHE_DIR=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+# Pinned uv binary; it installs exactly what uv.lock records.
+COPY --from=docker.io/astral/uv:0.13.13 /uv /usr/local/bin/uv
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/app/.venv/bin:$PATH"
 
 # System deps: build tools + OpenMP runtime (for sentence-transformers/torch)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -12,11 +18,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install Python deps first (better layer caching)
-COPY requirements.api.txt /tmp/requirements.txt
-RUN python -m pip install --upgrade pip && \
-    pip install torch --index-url https://download.pytorch.org/whl/cpu
-RUN pip install -r /tmp/requirements.txt
+# Install locked deps first (better layer caching). --locked fails the build
+# if uv.lock is stale; CPU-only torch comes from [tool.uv.sources].
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --extra api
 
 # Copy app code and data
 COPY app ./app
@@ -31,6 +36,9 @@ ENV VECTOR_DB=qdrant \
     ST_MODEL=sentence-transformers/all-MiniLM-L6-v2 \
     OLLAMA_HOST=http://ollama:11434 \
     OLLAMA_MODEL=qwen2.5:3b-instruct \
+    UPLOAD_DIR=/app/data/uploads/files \
+    DOCUMENT_REGISTRY_PATH=/app/data/uploads/registry.sqlite3 \
+    MAX_UPLOAD_BYTES=10485760 \
     AUTO_INDEX=1
 
 EXPOSE 8000

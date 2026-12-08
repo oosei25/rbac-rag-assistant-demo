@@ -1,8 +1,14 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-trixie
 
-ENV PIP_NO_CACHE_DIR=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+# Pinned uv binary; it installs exactly what uv.lock records.
+COPY --from=docker.io/astral/uv:0.13.13 /uv /usr/local/bin/uv
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/app/.venv/bin:$PATH"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -10,9 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY requirements.streamlit.txt /tmp/requirements.txt
-RUN python -m pip install --upgrade pip && \
-    pip install -r /tmp/requirements.txt
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --extra web
 
 COPY Home.py ./Home.py
 COPY ui_components.py ./ui_components.py

@@ -123,6 +123,9 @@ def source_card_view(citation: dict[str, Any]) -> dict[str, Any]:
         "section": citation.get("section") or "Document",
         "score": float(citation.get("score", 0.0) or 0.0),
         "snippet": citation.get("snippet") or "",
+        "page": citation.get("page"),
+        "media_type": citation.get("media_type"),
+        "source_kind": citation.get("source_kind") or "bundled",
     }
 
 
@@ -137,8 +140,10 @@ def render_source_cards(citations: list[dict[str, Any]]) -> None:
         card = source_card_view(citation)
         with st.container(border=True):
             st.markdown(f"**[{card['citation_id']}] {card['title']}**")
+            location = f"Page {card['page']}" if card["page"] else card["section"]
+            source_label = "Uploaded" if card["source_kind"] == "uploaded" else "Bundled"
             st.caption(
-                f"{card['department']} · {card['section']} · "
+                f"{card['department']} · {location} · {source_label} · "
                 f"relevance {card['score']:.3f}"
             )
             with st.expander("View authorized excerpt"):

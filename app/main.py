@@ -5,24 +5,44 @@ import os
 from contextlib import asynccontextmanager
 
 from ollama import Client
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.schemas import (
     ChatRequest,
     ChatResponse,
     DocumentDetail,
+    DocumentLifecycleResponse,
     DocumentSummary,
     HealthResponse,
     SecurityLabRequest,
     SecurityLabResponse,
     SecurityLabResult,
+    UploadPolicyResponse,
 )
+from app.policy import allowed_sensitivities, allowed_upload_departments
 from app.services.auth import auth_service
 from app.services.documents import DocumentService
+from app.services.extraction import (
+    DocumentValidationError,
+    SUPPORTED_UPLOAD_TYPES,
+    UnsupportedDocumentTypeError,
+)
 from app.services.indexer import indexer_service
 from app.services.rag import rag_service
 from app.services.threads import scoped_thread_id
+from app.services.uploads import (
+    UPLOAD_DIR,
+    DocumentIngestionError,
+    DocumentManagementError,
+    DocumentNotFoundError,
+    DuplicateUploadError,
+    UploadPermissionError,
+    UploadTooLargeError,
+    document_lifecycle_service,
+    document_registry,
+)
 from app.graph.rag_graph import build_graph
 
 graph = build_graph()
@@ -61,7 +81,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="RAG-RBAC Chatbot", lifespan=lifespan)
 app.state.indexing_error = None
-document_service = DocumentService(indexer_service.data_dir)
+document_service = DocumentService(
+    indexer_service.data_dir,
+    registry=document_registry,
+    upload_dir=UPLOAD_DIR,
+)
 
 _origins = [
     origin.strip()
@@ -113,6 +137,81 @@ def list_documents(user=Depends(auth_service.authenticate)):
     return document_service.list_for_role(user["role"])
 
 
+def _lifecycle_response(record) -> DocumentLifecycleResponse:
+    return DocumentLifecycleResponse(
+        document_id=record.id,
+        filename=record.original_filename,
+        department=record.department,
+        sensitivity=record.sensitivity,
+        status=record.status,
+        chunk_count=record.chunk_count,
+        version=record.version,
+    )
+
+
+@app.get("/documents/upload-policy", response_model=UploadPolicyResponse)
+def upload_policy(user=Depends(auth_service.authenticate)):
+    return UploadPolicyResponse(
+        allowed_departments=allowed_upload_departments(user["role"]),
+        allowed_sensitivities=sorted(allowed_sensitivities(user["role"])),
+        supported_extensions=sorted(SUPPORTED_UPLOAD_TYPES),
+        max_upload_bytes=document_lifecycle_service.max_upload_bytes,
+    )
+
+
+@app.post(
+    "/documents/upload",
+    response_model=DocumentLifecycleResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_document(
+    file: UploadFile = File(...),
+    department: str = Form(...),
+    sensitivity: str = Form("internal"),
+    user=Depends(auth_service.authenticate),
+):
+    content = await file.read(document_lifecycle_service.max_upload_bytes + 1)
+    try:
+        # Extraction and embedding are synchronous and CPU-heavy; running them
+        # on the event loop would stall every other request (including
+        # /healthz) for the duration of the upload.
+        record = await run_in_threadpool(
+            document_lifecycle_service.upload,
+            user=user,
+            filename=file.filename or "",
+            media_type=file.content_type or "",
+            content=content,
+            department=department,
+            sensitivity=sensitivity,
+        )
+        return _lifecycle_response(record)
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except UploadPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except DuplicateUploadError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(exc),
+                "existing_document_id": exc.existing_document_id,
+            },
+        ) from exc
+    except UnsupportedDocumentTypeError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except DocumentValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except DocumentIngestionError as exc:
+        raise HTTPException(
+            status_code=503 if exc.backend else 422,
+            detail={
+                "document_id": exc.document_id,
+                "status": "failed",
+                "message": exc.safe_message,
+            },
+        ) from exc
+
+
 @app.get("/documents/{document_id}", response_model=DocumentDetail)
 def get_document(document_id: str, user=Depends(auth_service.authenticate)):
     document = document_service.get_for_role(document_id, user["role"])
@@ -121,6 +220,47 @@ def get_document(document_id: str, user=Depends(auth_service.authenticate)):
         # cannot enumerate the existence of restricted documents.
         raise HTTPException(status_code=404, detail="Document not found")
     return document
+
+
+@app.post(
+    "/documents/{document_id}/reindex",
+    response_model=DocumentLifecycleResponse,
+)
+def reindex_document(document_id: str, user=Depends(auth_service.authenticate)):
+    try:
+        return _lifecycle_response(
+            document_lifecycle_service.reindex(document_id, user)
+        )
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Document not found") from exc
+    except DocumentManagementError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except DocumentIngestionError as exc:
+        raise HTTPException(
+            status_code=503 if exc.backend else 422,
+            detail={
+                "document_id": exc.document_id,
+                "status": "failed",
+                "message": exc.safe_message,
+            },
+        ) from exc
+
+
+@app.delete(
+    "/documents/{document_id}",
+    response_model=DocumentLifecycleResponse,
+)
+def delete_document(document_id: str, user=Depends(auth_service.authenticate)):
+    try:
+        return _lifecycle_response(
+            document_lifecycle_service.delete(document_id, user)
+        )
+    except DocumentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Document not found") from exc
+    except DocumentManagementError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Document deletion failed") from exc
 
 
 # ---RAG endpoint ----

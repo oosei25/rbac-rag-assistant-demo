@@ -4,8 +4,10 @@ import uuid
 from pathlib import Path
 from typing import Iterator
 
-from app.policy import allowed_departments
+from app.policy import allowed_departments, allowed_sensitivities
 from app.schemas import DocumentDetail, DocumentSummary
+from app.services.extraction import DocumentExtractionError, extract_document
+from app.services.registry import DocumentRecord, DocumentRegistry
 from app.utils.io import read_file
 
 
@@ -54,8 +56,15 @@ def document_preview(content: str, limit: int = 400) -> str:
 class DocumentService:
     """Reads only documents authorized for the authenticated role."""
 
-    def __init__(self, data_dir: Path | str):
+    def __init__(
+        self,
+        data_dir: Path | str,
+        registry: DocumentRegistry | None = None,
+        upload_dir: Path | str | None = None,
+    ):
         self.data_dir = Path(data_dir)
+        self.registry = registry
+        self.upload_dir = Path(upload_dir) if upload_dir is not None else None
 
     def _paths(self) -> Iterator[Path]:
         if not self.data_dir.exists():
@@ -88,9 +97,47 @@ class DocumentService:
                     title=document_title(path, content),
                     department=department,
                     preview=document_preview(content),
+                    original_filename=path.name,
+                    media_type=(
+                        "text/markdown" if path.suffix.lower() == ".md" else "text/plain"
+                    ),
+                    sensitivity="internal",
+                    uploaded_by="bundled",
+                    status="ready",
+                    source_kind="bundled",
                 )
             )
+        if self.registry is not None:
+            allowed_sensitivity = allowed_sensitivities(role)
+            for record in self.registry.list_for_departments(allowed):
+                if record.sensitivity not in allowed_sensitivity:
+                    continue
+                documents.append(self._uploaded_summary(record))
         return documents
+
+    @staticmethod
+    def _public_upload_path(record: DocumentRecord) -> str:
+        return f"uploads/{record.id}/{record.original_filename}"
+
+    def _uploaded_summary(self, record: DocumentRecord) -> DocumentSummary:
+        return DocumentSummary(
+            document_id=record.id,
+            path=self._public_upload_path(record),
+            title=record.title,
+            department=record.department,
+            preview=record.preview,
+            original_filename=record.original_filename,
+            media_type=record.media_type,
+            sensitivity=record.sensitivity,
+            uploaded_by=record.uploaded_by,
+            uploaded_at=record.uploaded_at,
+            updated_at=record.updated_at,
+            status=record.status,
+            chunk_count=record.chunk_count,
+            version=record.version,
+            source_kind="uploaded",
+            error_message=record.error_message,
+        )
 
     def get_for_role(self, document_id: str, role: str) -> DocumentDetail | None:
         allowed = set(allowed_departments(role))
@@ -112,6 +159,53 @@ class DocumentService:
                 title=document_title(path, content),
                 department=department,
                 preview=document_preview(content),
+                original_filename=path.name,
+                media_type=(
+                    "text/markdown" if path.suffix.lower() == ".md" else "text/plain"
+                ),
+                sensitivity="internal",
+                uploaded_by="bundled",
+                status="ready",
+                source_kind="bundled",
                 content=content,
             )
-        return None
+        if self.registry is None:
+            return None
+        record = self.registry.get(document_id)
+        if (
+            record is None
+            or record.department not in allowed
+            or record.sensitivity not in allowed_sensitivities(role)
+        ):
+            return None
+        summary = self._uploaded_summary(record)
+        content = ""
+        if record.status == "ready" and self.upload_dir is not None:
+            storage_path = Path(record.storage_path).resolve()
+            if (
+                storage_path.is_relative_to(self.upload_dir.resolve())
+                and storage_path.is_file()
+            ):
+                try:
+                    extracted = extract_document(
+                        storage_path.read_bytes(),
+                        record.original_filename,
+                        record.media_type,
+                    )
+                    content = "\n\n".join(
+                        (
+                            f"Page {segment['page']}\n{segment['text']}"
+                            if segment.get("page")
+                            else (
+                                f"## {segment['section']}\n{segment['text']}"
+                                if segment.get("section")
+                                else segment["text"]
+                            )
+                        )
+                        for segment in extracted.segments
+                    )
+                except DocumentExtractionError:
+                    content = "Preview unavailable."
+        elif record.status == "failed":
+            content = "Document ingestion failed; no content is available for retrieval."
+        return DocumentDetail(**summary.model_dump(), content=content)

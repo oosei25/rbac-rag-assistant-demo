@@ -16,16 +16,16 @@ __pycache__/
 venv/
 env/
 ENV/
-.python-version
 
 # --- Local data / indexes / scratch ---
-_local_index/
+.local_index/
 index/
 indexes/
 data/
+data/uploads/
 *.db
 *.sqlite3
-
+project_docs/
 resources/**
 !resources/
 !resources/data/

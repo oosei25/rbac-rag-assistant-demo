@@ -15,7 +15,7 @@ except Exception:
     pass
 
 st.set_page_config(page_title="Document Explorer", layout="wide")
-st.title("📚 Document Explorer")
+st.title("Document Explorer")
 
 auth = st.session_state.get("auth")
 role = st.session_state.get("role")
@@ -74,8 +74,20 @@ if search_text:
     ]
 
 st.subheader(f"Documents ({len(filtered)})")
+display_columns = [
+    "title",
+    "department",
+    "sensitivity",
+    "media_type",
+    "uploaded_by",
+    "uploaded_at",
+    "status",
+    "chunk_count",
+    "source_kind",
+    "preview",
+]
 st.dataframe(
-    filtered[["title", "department", "path", "preview"]],
+    filtered[[column for column in display_columns if column in filtered]],
     use_container_width=True,
     hide_index=True,
 )
@@ -101,6 +113,51 @@ if detail_response is None:
 
 document = detail_response.json()
 st.caption(
-    f"Department: `{document['department']}` · Path: `{document['path']}`"
+    f"Department: `{document['department']}` · "
+    f"Sensitivity: `{document['sensitivity']}` · "
+    f"Status: `{document['status']}` · "
+    f"Source: `{document['source_kind']}`"
 )
-st.markdown(document["content"])
+if document.get("content"):
+    st.markdown(document["content"])
+else:
+    st.info("No preview is available for this document state.")
+
+if document.get("source_kind") == "uploaded":
+    st.divider()
+    st.subheader("Document lifecycle")
+    username = auth[0]
+    can_manage = role == "clevel" or document.get("uploaded_by") == username
+    if not can_manage:
+        st.caption("Only the uploader or C-level role can reindex or delete this upload.")
+    actions = st.columns(2)
+    if actions[0].button("Reindex", disabled=not can_manage):
+        try:
+            result = requests.post(
+                f"{API}/documents/{selected_id}/reindex",
+                auth=HTTPBasicAuth(*auth),
+                timeout=300,
+            )
+            if result.ok:
+                st.success(
+                    f"Ready with {result.json().get('chunk_count', 0)} indexed chunks."
+                )
+                st.rerun()
+            else:
+                st.error(f"Reindex failed with HTTP {result.status_code}.")
+        except requests.exceptions.RequestException as exc:
+            st.error(f"Reindex request failed: {exc}")
+    if actions[1].button("Delete upload", disabled=not can_manage, type="secondary"):
+        try:
+            result = requests.delete(
+                f"{API}/documents/{selected_id}",
+                auth=HTTPBasicAuth(*auth),
+                timeout=60,
+            )
+            if result.ok:
+                st.success("Document deleted and removed from retrieval.")
+                st.rerun()
+            else:
+                st.error(f"Delete failed with HTTP {result.status_code}.")
+        except requests.exceptions.RequestException as exc:
+            st.error(f"Delete request failed: {exc}")
