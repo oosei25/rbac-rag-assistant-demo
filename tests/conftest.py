@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,3 +22,12 @@ os.environ["USE_KEYWORD_FALLBACK"] = "0"
 os.environ["QDRANT_SCORE_MIN"] = "0.25"
 os.environ["CHROMA_DIST_MAX"] = "0.75"
 os.environ["LEXICAL_MIN"] = "0.04"
+
+TEST_RUNTIME_DIR = Path(tempfile.mkdtemp(prefix="rbac-rag-tests-"))
+os.environ["UPLOAD_DIR"] = str(TEST_RUNTIME_DIR / "uploads" / "files")
+os.environ["DOCUMENT_REGISTRY_PATH"] = str(
+    TEST_RUNTIME_DIR / "uploads" / "registry.sqlite3"
+)
+os.environ["MAX_UPLOAD_BYTES"] = str(1024 * 1024)
+os.environ["UPLOAD_CHUNK_SIZE"] = "80"
+os.environ["UPLOAD_CHUNK_OVERLAP"] = "10"

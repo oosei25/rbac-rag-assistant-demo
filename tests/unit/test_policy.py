@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from app.policy import allowed_departments, allowed_sensitivities
+from app.policy import (
+    allowed_departments,
+    allowed_sensitivities,
+    allowed_upload_departments,
+    can_manage_document,
+    can_upload_document,
+)
 
 
 pytestmark = pytest.mark.unit
@@ -52,3 +58,40 @@ def test_cross_department_fixture_is_a_complete_matrix():
             case["target_department"] in EXPECTED_MATRIX[case["role"]]
         )
 
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    EXPECTED_MATRIX.items(),
+    ids=EXPECTED_MATRIX,
+)
+def test_upload_policy_is_explicit_and_matches_the_demo_scope(role, expected):
+    user = {"username": role, "role": role}
+
+    assert set(allowed_upload_departments(role)) == expected
+    for department in {"finance", "marketing", "hr", "engineering", "general"}:
+        assert can_upload_document(user, department, "internal") is (
+            department in expected
+        )
+        assert can_upload_document(user, department, "restricted") is False
+
+
+def test_unknown_upload_role_and_metadata_manipulation_fail_closed():
+    user = {"username": "Mallory", "role": "guest"}
+
+    assert allowed_upload_departments("guest") == []
+    assert can_upload_document(user, "general", "internal") is False
+    assert can_upload_document(
+        {"username": "Emma", "role": "employee"}, "finance", "internal"
+    ) is False
+
+
+def test_document_management_is_owner_or_clevel_only():
+    assert can_manage_document(
+        {"username": "Sam", "role": "finance"}, "Sam"
+    )
+    assert not can_manage_document(
+        {"username": "Bruce", "role": "marketing"}, "Sam"
+    )
+    assert can_manage_document(
+        {"username": "Cathy", "role": "clevel"}, "Sam"
+    )

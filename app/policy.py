@@ -1,7 +1,18 @@
 import re
-from typing import List, Set
+from typing import List, Mapping, Set
 
 ROLE_TO_DEPTS = {
+    "finance": {"finance", "general"},
+    "marketing": {"marketing", "general"},
+    "hr": {"hr", "general"},
+    "engineering": {"engineering", "general"},
+    "clevel": {"finance", "marketing", "hr", "engineering", "general"},
+    "employee": {"general"},
+}
+
+# Upload permissions are deliberately separate from read permissions so future
+# changes to either policy cannot silently broaden the other capability.
+UPLOAD_ROLE_TO_DEPTS = {
     "finance": {"finance", "general"},
     "marketing": {"marketing", "general"},
     "hr": {"hr", "general"},
@@ -37,6 +48,25 @@ def allowed_departments(role: str) -> List[str]:
 
 def allowed_sensitivities(role: str) -> Set[str]:
     return set(SENS_BY_ROLE.get(role, set()))
+
+
+def allowed_upload_departments(role: str) -> List[str]:
+    return sorted(UPLOAD_ROLE_TO_DEPTS.get(role, set()))
+
+
+def can_upload_document(
+    user: Mapping[str, str], department: str, sensitivity: str
+) -> bool:
+    role = user.get("role", "")
+    return (
+        department in UPLOAD_ROLE_TO_DEPTS.get(role, set())
+        and sensitivity in SENS_BY_ROLE.get(role, set())
+    )
+
+
+def can_manage_document(user: Mapping[str, str], uploaded_by: str) -> bool:
+    """Upload owners manage their documents; C-level can manage every upload."""
+    return user.get("role") == "clevel" or user.get("username") == uploaded_by
 
 def _normalize(s: str) -> str:
     s = s.lower()
